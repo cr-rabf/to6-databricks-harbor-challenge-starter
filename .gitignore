@@ -7,3 +7,6 @@ __pycache__/
 # Local capture configuration and authentication stay off the project branch.
 .codex/
 .entire/
+
+# Local starter backup; never committed.
+notebook_backup.py
