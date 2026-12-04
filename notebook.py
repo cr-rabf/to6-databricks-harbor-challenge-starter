@@ -383,7 +383,103 @@ print("withholding missing:", {n: int(X["withholding_missing"].sum()) for n, X i
 
 # COMMAND ----------
 
-# Your work here.
+# DBTITLE 1,Train, score and record two candidates
+# Outcome 3 (rules 5-7): two candidates of different types, each its own MLflow run, judged on 2023.
+import mlflow
+import mlflow.sklearn
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, average_precision_score, confusion_matrix, roc_auc_score
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
+
+mlflow.autolog(disable=True)  # log only what this cell chooses
+mlflow.set_experiment(EXPERIMENT)
+
+CAPACITY_PER_100 = 4
+CAPACITY_RULE = "4 returns for every full 100 scored: capacity = 4 * (n // 100)"
+TIE_RULE = "score (high first), then total_tax_amt (high first), then return_id (ascending)"
+
+
+def capacity_for(n_scored):
+    return CAPACITY_PER_100 * (n_scored // 100)
+
+
+def apply_policy(return_ids, scores, total_tax):
+    """Order by the tie rule and flag exactly the capacity. Returns the ordered table and check counts."""
+    table = pd.DataFrame({"return_id": np.asarray(return_ids), "change_score": np.asarray(scores, dtype=float),
+                          "total_tax": np.asarray(total_tax, dtype=float)})
+    table = table.sort_values(["change_score", "total_tax", "return_id"], ascending=[False, False, True],
+                              kind="mergesort").reset_index(drop=True)
+    k = capacity_for(len(table))
+    table["selected"] = (table.index < k).astype(int)
+    cutoff = float(table.loc[k - 1, "change_score"])  # capacity-score cutoff: score of the k-th return
+    checks = {"batch_size": len(table), "capacity": k, "capacity_cutoff": cutoff,
+              "above_cutoff": int((table["change_score"] > cutoff).sum()),
+              "equal_to_cutoff": int((table["change_score"] == cutoff).sum()),
+              "flagged": int(table["selected"].sum())}
+    assert checks["flagged"] == k and checks["above_cutoff"] <= k, "the list must hold exactly the capacity"
+    return table, checks
+
+
+COMMON_PARAMS = {
+    "features": ",".join(FEATURES), "n_features": len(FEATURES),
+    "train_years": "2020-2022", "holdout_year": HOLDOUT_YEAR, "list_year": NEW_YEAR,
+    "train_rows": len(X_train), "holdout_rows": len(X_hold),
+    "closed_version": CLOSED_VERSION, "new_version": NEW_VERSION, "seed": SEED,
+    "measure": "precision and recall of the final 2023 flags at capacity",
+    "capacity_rule": CAPACITY_RULE, "tie_rule": TIE_RULE, "class_weight": "none",
+}
+
+CANDIDATE_SPECS = {
+    "logreg_candidate": {
+        "model": Pipeline([("scale", StandardScaler()),
+                           ("model", LogisticRegression(C=1.0, penalty="l2", max_iter=1000, random_state=SEED))]),
+        "params": {"model_type": "logistic_regression", "C": 1.0, "penalty": "l2", "max_iter": 1000,
+                   "scaling": "StandardScaler fitted on 2020-2022"},
+    },
+    "tree_candidate": {
+        "model": DecisionTreeClassifier(max_depth=4, min_samples_leaf=20, random_state=SEED),
+        "params": {"model_type": "decision_tree", "max_depth": 4, "min_samples_leaf": 20, "criterion": "gini"},
+    },
+}
+
+CANDIDATES = {}
+for run_name, spec in CANDIDATE_SPECS.items():
+    model = spec["model"].fit(X_train, y_train)  # 2020-2022 only (rule 5)
+    change_index = list(model.classes_).index(1)
+    hold_scores = model.predict_proba(X_hold)[:, change_index]  # 2023 is only scored, never fitted on
+
+    ordered, checks = apply_policy(X_hold.index, hold_scores, X_hold["total_tax"])
+    flags = ordered.set_index("return_id").loc[X_hold.index, "selected"].to_numpy()  # back to X_hold order
+    tn, fp, fn, tp = confusion_matrix(y_hold, flags, labels=[0, 1]).ravel()
+    metrics = {
+        "tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp),
+        "precision": tp / (tp + fp) if (tp + fp) else 0.0, "recall": tp / (tp + fn) if (tp + fn) else 0.0,
+        "accuracy": accuracy_score(y_hold, flags), "baseline_accuracy": BASELINE["accuracy"],
+        "auc": roc_auc_score(y_hold, hold_scores), "average_precision": average_precision_score(y_hold, hold_scores),
+        "capacity": checks["capacity"], "capacity_cutoff": checks["capacity_cutoff"],
+        "above_cutoff": checks["above_cutoff"], "equal_to_cutoff": checks["equal_to_cutoff"],
+        "flagged": checks["flagged"],
+    }
+    with mlflow.start_run(run_name=run_name) as run:
+        mlflow.log_params({**COMMON_PARAMS, **spec["params"]})
+        mlflow.log_metrics({k: float(v) for k, v in metrics.items()})
+        mlflow.sklearn.log_model(model, name="model", input_example=X_train.head(5))
+    CANDIDATES[run_name] = {"model": model, "run_id": run.info.run_id, "hold_scores": hold_scores,
+                            "hold_flags": flags, "checks": checks, "metrics": metrics}
+
+# Compare the two candidates from what the runs recorded, beside the accuracy they must beat.
+SHOW = ["tp", "fp", "fn", "tn", "precision", "recall", "accuracy", "baseline_accuracy", "auc",
+        "average_precision", "capacity", "capacity_cutoff", "above_cutoff", "equal_to_cutoff", "flagged"]
+recorded = pd.DataFrame({name: {m: mlflow.get_run(c["run_id"]).data.metrics[m] for m in SHOW}
+                         for name, c in CANDIDATES.items()})
+display(recorded.reset_index(names="metric"))
+for name, c in CANDIDATES.items():
+    assert mlflow.get_run(c["run_id"]).info.status == "FINISHED"
+    assert c["metrics"]["tp"] + c["metrics"]["fp"] == c["checks"]["capacity"] == 40
+    assert c["metrics"]["tp"] + c["metrics"]["fn"] == 95 and sum(c["metrics"][k] for k in ("tn", "fp", "fn", "tp")) == 1000
+    print(f"{name}: run {c['run_id']}, beats baseline: {c['metrics']['accuracy'] > BASELINE['accuracy']}")
 
 # COMMAND ----------
 
@@ -410,13 +506,170 @@ def export_candidate_runs(first_run_id, second_run_id):
 
 # COMMAND ----------
 
+# DBTITLE 1,Export the two runs to outputs/runs.csv
+# Outcome 3: write outputs/runs.csv from this execution's two run IDs, then read it back and check it.
+RUN_IDS = {name: c["run_id"] for name, c in CANDIDATES.items()}
+export_candidate_runs(RUN_IDS["logreg_candidate"], RUN_IDS["tree_candidate"])
+
+runs_csv = pd.read_csv(OUTPUTS / "runs.csv")
+required = [f"metrics.{m}" for m in ("tn", "fp", "fn", "tp", "precision", "recall")]
+assert len(runs_csv) == 2 and runs_csv["run_name"].nunique() == 2
+assert set(runs_csv["run_id"]) == set(RUN_IDS.values())
+assert all(col in runs_csv.columns for col in required), "a required metric is missing"
+raw_text = (OUTPUTS / "runs.csv").read_text(encoding="utf-8")
+assert "@" not in raw_text and "/Users/" not in raw_text and "/Workspace" not in raw_text, "user name or path in runs.csv"
+for _, row in runs_csv.iterrows():
+    logged = CANDIDATES[row["run_name"]]["metrics"]
+    assert all(abs(row[f"metrics.{m}"] - logged[m]) < 1e-12 for m in ("tn", "fp", "fn", "tp", "precision", "recall"))
+display(runs_csv[["run_id", "run_name"] + required])
+print("runs.csv columns:", len(runs_csv.columns))
+
+# COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## 4. Set the group's list
 # MAGIC See CHALLENGE.md, outcome 4, and rule 7.
 
 # COMMAND ----------
 
-# Your work here.
+# DBTITLE 1,Stricter cutoffs on 2023: how the errors change
+# Outcome 4 (rule 7): what a list shorter than capacity would change on 2023, for both candidates.
+# posted_adjustment_amt is used here only to measure outcomes, never as a feature.
+hold_posted = hold_pdf.set_index("return_id").loc[X_hold.index, "posted_adjustment_amt"].to_numpy()
+
+cutoff_rows = []
+for name, c in CANDIDATES.items():
+    ordered, _ = apply_policy(X_hold.index, c["hold_scores"], X_hold["total_tax"])
+    truth = pd.Series(y_hold, index=X_hold.index).loc[ordered["return_id"]].to_numpy()
+    posted = pd.Series(hold_posted, index=X_hold.index).loc[ordered["return_id"]].to_numpy()
+    for k in (10, 15, 20, 25, 30, 35, 40):
+        tp = int(truth[:k].sum())
+        cutoff_rows.append({
+            "candidate": name, "n_flagged": k, "score_at_cut": round(float(ordered.loc[k - 1, "change_score"]), 4),
+            "tp": tp, "fp": k - tp, "fn": int(y_hold.sum()) - tp,
+            "precision": round(tp / k, 4), "recall": round(tp / y_hold.sum(), 4),
+            "wasted_exam_hours": (k - tp) * 6, "posted_captured": int(posted[:k][truth[:k] == 1].sum()),
+            "posted_missed": int(posted[k:][truth[k:] == 1].sum()), "unused_slots": capacity_for(len(X_hold)) - k,
+        })
+cutoff_table = pd.DataFrame(cutoff_rows)
+print(cutoff_table.to_string(index=False))  # plain-text copy, so the table always shows in the output
+display(cutoff_table)
+
+# The 40-flag rows must equal what the runs recorded.
+for name, c in CANDIDATES.items():
+    row = cutoff_table[(cutoff_table["candidate"] == name) & (cutoff_table["n_flagged"] == 40)].iloc[0]
+    assert (row["tp"], row["fp"], row["fn"]) == (c["metrics"]["tp"], c["metrics"]["fp"], c["metrics"]["fn"])
+print("40-flag rows match the recorded runs.")
+
+# COMMAND ----------
+
+# DBTITLE 1,Chosen candidate and the 2023 holdout export
+# Outcome 4: the group's choice. False positives cost this group more, so the candidate with the fewest
+# at capacity is chosen, at the full capacity threshold (see the markdown note below).
+CHOSEN = "logreg_candidate"
+THRESHOLD_POLICY = "full capacity: the capacity-score cutoff, ties broken by TIE_RULE"
+chosen = CANDIDATES[CHOSEN]
+assert chosen["metrics"]["fp"] == min(c["metrics"]["fp"] for c in CANDIDATES.values()), "chosen must have fewest fp"
+
+# outputs/holdout_predictions.csv: one row per eligible 2023 return per candidate, from the evaluation arrays.
+holdout_frames = []
+for name, c in CANDIDATES.items():
+    holdout_frames.append(pd.DataFrame({
+        "run_id": c["run_id"], "return_id": X_hold.index.to_numpy(),
+        "change_score": c["hold_scores"], "selected": c["hold_flags"].astype(int),
+        "actual_change": y_hold.astype(int),
+    }))
+holdout_predictions = pd.concat(holdout_frames, ignore_index=True)
+OUTPUTS.mkdir(exist_ok=True)
+holdout_predictions.to_csv(OUTPUTS / "holdout_predictions.csv", index=False, float_format="%.17g")
+
+# Read the file back and recount every candidate's metrics from it; they must equal runs.csv.
+hp = pd.read_csv(OUTPUTS / "holdout_predictions.csv", float_precision="round_trip")  # exact float read-back
+runs_back = pd.read_csv(OUTPUTS / "runs.csv", float_precision="round_trip").set_index("run_id")
+assert len(hp) == 2 * len(X_hold) and set(hp["selected"]) <= {0, 1} and set(hp["actual_change"]) <= {0, 1}
+for run_id, g in hp.groupby("run_id"):
+    tp = int(((g.selected == 1) & (g.actual_change == 1)).sum()); fp = int(((g.selected == 1) & (g.actual_change == 0)).sum())
+    fn = int(((g.selected == 0) & (g.actual_change == 1)).sum()); tn = int(((g.selected == 0) & (g.actual_change == 0)).sum())
+    rec = runs_back.loc[run_id]
+    assert (tp, fp, fn, tn) == (rec["metrics.tp"], rec["metrics.fp"], rec["metrics.fn"], rec["metrics.tn"])
+    assert abs(tp / (tp + fp) - rec["metrics.precision"]) < 1e-12 and abs(tp / (tp + fn) - rec["metrics.recall"]) < 1e-12
+    assert np.allclose(g.sort_values("return_id")["change_score"].to_numpy(),
+                       pd.Series(CANDIDATES[rec["run_name"]]["hold_scores"], index=X_hold.index).sort_index().to_numpy(),
+                       rtol=0, atol=0)
+print(f"holdout_predictions.csv: {len(hp)} rows; chosen {CHOSEN} (run {chosen['run_id']})")
+
+# COMMAND ----------
+
+# DBTITLE 1,Score 2024 and write the group's list
+# Outcome 4: score the 500 new returns with the chosen candidate and read the list at capacity.
+new_scores = chosen["model"].predict_proba(X_2024)[:, list(chosen["model"].classes_).index(1)]
+new_list, new_checks = apply_policy(X_2024.index, new_scores, X_2024["total_tax"])
+new_list[["return_id", "change_score", "selected"]].to_csv(OUTPUTS / "new_returns_list.csv", index=False,
+                                                             float_format="%.17g")
+
+nl = pd.read_csv(OUTPUTS / "new_returns_list.csv", float_precision="round_trip")  # exact float read-back
+assert list(nl.columns) == ["return_id", "change_score", "selected"] and len(nl) == 500 and nl["return_id"].is_unique
+assert int(nl["selected"].sum()) == new_checks["flagged"] == capacity_for(500) == 20
+assert nl["selected"].tolist() == [1] * 20 + [0] * 480, "the list must be the top of the file"
+assert (np.diff(nl["change_score"].to_numpy()) <= 0).all(), "file must be in score order"
+assert np.array_equal(nl["change_score"].to_numpy(), new_list["change_score"].to_numpy())
+cut = new_checks["capacity_cutoff"]
+assert int((nl["change_score"] > cut).sum()) == new_checks["above_cutoff"] and int((nl["change_score"] == cut).sum()) == new_checks["equal_to_cutoff"]
+TOP_RETURN_ID = nl.loc[0, "return_id"]
+print("2024 checks:", new_checks, "| top return:", TOP_RETURN_ID)
+display(nl.head(20))
+
+# COMMAND ----------
+
+# DBTITLE 1,Checks for the report
+# The check table the report needs (CHALLENGE.md, "What to submit"), from this execution.
+check_rows = [
+    {"batch": "baseline: learn majority class", "years": BASELINE["learned_on_years"],
+     "batch_size": BASELINE["learned_on_eligible_rows"]},
+    {"batch": "baseline: measure accuracy", "years": str(BASELINE["measured_on_year"]),
+     "batch_size": BASELINE["measured_on_eligible_rows"], "accuracy": BASELINE["accuracy"]},
+]
+for name, c in CANDIDATES.items():
+    # Recount from the exported holdout file, not from memory.
+    g = hp[hp["run_id"] == c["run_id"]]
+    cut = c["checks"]["capacity_cutoff"]
+    check_rows.append({"batch": f"{name} on 2023", "years": str(HOLDOUT_YEAR), "batch_size": len(g),
+                       "capacity": capacity_for(len(g)), "capacity_cutoff": cut,
+                       "above_cutoff": int((g["change_score"] > cut).sum()),
+                       "equal_to_cutoff": int((g["change_score"] == cut).sum()), "flagged": int(g["selected"].sum())})
+check_rows.append({"batch": f"{CHOSEN} on 2024", "years": str(NEW_YEAR), "batch_size": len(nl),
+                   "capacity": capacity_for(len(nl)), "capacity_cutoff": new_checks["capacity_cutoff"],
+                   "above_cutoff": int((nl["change_score"] > new_checks["capacity_cutoff"]).sum()),
+                   "equal_to_cutoff": int((nl["change_score"] == new_checks["capacity_cutoff"]).sum()),
+                   "flagged": int(nl["selected"].sum())})
+check_table = pd.DataFrame(check_rows)
+check_table.to_csv(OUTPUTS / "check_table.csv", index=False, float_format="%.17g")
+display(check_table)
+for name, c in CANDIDATES.items():
+    row = check_table[check_table["batch"] == f"{name} on 2023"].iloc[0]
+    assert (row["above_cutoff"], row["equal_to_cutoff"], row["flagged"]) == (
+        c["checks"]["above_cutoff"], c["checks"]["equal_to_cutoff"], c["checks"]["flagged"])
+
+# COMMAND ----------
+
+# DBTITLE 1,Outcome 4 notes: which error costs more, and the list
+# MAGIC %md
+# MAGIC ### Outcome 4 notes: which error costs more, and the list
+# MAGIC
+# MAGIC **Which error costs more for this group (the user's decision).** False positives cost more because of
+# MAGIC the 6 hours spent per return by examiners with no revenue collected, so the candidate with the fewest at capacity (logistic regression) was chosen. Logistic regression had 13 FP vs
+# MAGIC 17 from the tree. Stricter cutoffs would save only 2-3 examinations while missing 3-7 more changes,
+# MAGIC possibly offsetting any potential gains.
+# MAGIC
+# MAGIC **Threshold.** Full capacity: 4 for every full 100 scored (40 of the 1,000 closed-result 2023 returns;
+# MAGIC 20 of the 500 new returns). The capacity-score cutoff is the score of the 40th (2023) or 20th (2024)
+# MAGIC return in the tie-rule order; see cell "Checks for the report".
+# MAGIC
+# MAGIC **Ties.** Returns sharing the score at the cut are ordered by higher `total_tax_amt`, then `return_id`,
+# MAGIC so the list never holds more than the capacity.
+# MAGIC
+# MAGIC Evidence: cells "Stricter cutoffs on 2023: how the errors change", "Chosen candidate and the 2023
+# MAGIC holdout export", "Score 2024 and write the group's list" and "Checks for the report".
 
 # COMMAND ----------
 

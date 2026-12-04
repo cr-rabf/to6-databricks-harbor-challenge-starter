@@ -1,0 +1,6 @@
+batch,years,batch_size,accuracy,capacity,capacity_cutoff,above_cutoff,equal_to_cutoff,flagged
+baseline: learn majority class,2020-2022,2000,,,,,,
+baseline: measure accuracy,2023,1000,0.90500000000000003,,,,,
+logreg_candidate on 2023,2023,1000,,40,0.46760102946933252,39,1,40
+tree_candidate on 2023,2023,1000,,40,0.5,35,20,40
+logreg_candidate on 2024,2024,500,,20,0.50153470481999018,19,1,20
