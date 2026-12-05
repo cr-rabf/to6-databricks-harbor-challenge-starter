@@ -747,7 +747,72 @@ def pushes(model, X_train: pd.DataFrame, X_return: pd.DataFrame, *, change_label
 
 # COMMAND ----------
 
-# Your work here.
+# DBTITLE 1,Why the top 2024 return is on the list
+# Outcome 5 (rule 8): what moved the score of the first return on the final 2024 list.
+list_back = pd.read_csv(OUTPUTS / "new_returns_list.csv", float_precision="round_trip")
+assert list_back.loc[0, "return_id"] == TOP_RETURN_ID and list_back.loc[0, "selected"] == 1, "top return must be row 1"
+
+top_row = X_2024.loc[[TOP_RETURN_ID], X_train.columns]
+top_pushes = pushes(chosen["model"], X_train, top_row)
+print(f"{TOP_RETURN_ID}: change_score {list_back.loc[0, 'change_score']:.4f} ({CHOSEN})")
+print(top_pushes.to_string(index=False))  # plain-text copy, so the table always shows in the output
+display(top_pushes)
+
+# COMMAND ----------
+
+# DBTITLE 1,Outcome 5 notes: why the top return is on the list
+# MAGIC %md
+# MAGIC ### Outcome 5 notes: why the top return is on the list
+# MAGIC
+# MAGIC The first return, `HN-2024-0008`, is on the list mainly due to its deduction to AGI ratio, which pushed it up by 4.15 log-odds, and its wages being about 35% of the previous year's (+1.98); empty withholding (+0.91) and a total tax of 0 (+0.75) also pushed it up, while its low AGI pushed it down (−0.80). These pushes show what moved the model's score, not findings about the filer, and an examiner will decide whether to open a case or not.
+# MAGIC
+# MAGIC Evidence: cell "Why the top 2024 return is on the list" (given `pushes` cell, log-odds).
+
+# COMMAND ----------
+
+# DBTITLE 1,Groups A and B on the 2023 returns
+# Outcome 5 (rule 3): how much of each group's 2023 returns the chosen list takes.
+# synthetic_group is attached here for this question only; it is never a feature.
+assert "synthetic_group" not in FEATURES
+groups = hold_pdf.set_index("return_id").loc[X_hold.index, "synthetic_group"].to_numpy()
+
+# Final flags as exported: the chosen run's rows of outputs/holdout_predictions.csv.
+chosen_rows = hp[hp["run_id"] == chosen["run_id"]].set_index("return_id").loc[X_hold.index]
+assert np.array_equal(chosen_rows["selected"].to_numpy(), chosen["hold_flags"])
+frame = pd.DataFrame({"group": groups, "selected": chosen_rows["selected"].to_numpy(),
+                      "actual_change": chosen_rows["actual_change"].to_numpy()})
+
+group_rows = []
+for g, d in frame.groupby("group"):
+    sel, n, ch = int(d.selected.sum()), len(d), int(d.actual_change.sum())
+    tp = int(((d.selected == 1) & (d.actual_change == 1)).sum())
+    group_rows.append({"group": g, "selected": sel, "scored": n, "selection_rate_pct": round(100 * sel / n, 2),
+                       "actual_changes": ch, "change_rate_pct": round(100 * ch / n, 2),
+                       "selected_and_changed": tp,
+                       "precision_pct": round(100 * tp / sel, 2) if sel else None,
+                       "recall_pct": round(100 * tp / ch, 2) if ch else None})
+group_table = pd.DataFrame(group_rows)
+assert set(group_table["group"]) == {"A", "B"}
+assert group_table["selected"].sum() == chosen["metrics"]["flagged"] == 40
+assert group_table["scored"].sum() == len(X_hold) == 1000
+assert group_table["actual_changes"].sum() == int(y_hold.sum())
+
+rates = group_table.set_index("group")["selection_rate_pct"]
+GROUP_GAP_PP = round(abs(100 * group_table.selected[0] / group_table.scored[0]
+                         - 100 * group_table.selected[1] / group_table.scored[1]), 2)
+print(group_table.to_string(index=False))  # plain-text copy, so the table always shows in the output
+print(f"selection-rate gap: {GROUP_GAP_PP:.2f} percentage points (higher {rates.idxmax()} minus lower {rates.idxmin()})")
+display(group_table)
+
+# COMMAND ----------
+
+# DBTITLE 1,Outcome 5 notes: groups A and B
+# MAGIC %md
+# MAGIC ### Outcome 5 notes: groups A and B
+# MAGIC
+# MAGIC Of the closed-result 2023 returns, the list took 29 of group A's 663 returns (4.37%) compared to group B's 11 of 337 (3.26%). This is a gap of 1.11 percentage points. Group A also had a higher share of actual changes (9.80% against 8.90%), but the error rates differ more than selection rates: group B has 8 of the list's 13 no-change examinations. The comparison alone cannot tell Harbor what caused this difference; `synthetic_group` is not a feature, but it may be linked to features the model uses, and the counts are small (11 selections in group B).
+# MAGIC
+# MAGIC Evidence: cell "Groups A and B on the 2023 returns".
 
 # COMMAND ----------
 
@@ -762,4 +827,5 @@ def pushes(model, X_train: pd.DataFrame, X_return: pd.DataFrame, *, change_label
 
 # COMMAND ----------
 
-# Your work here.
+# Outcome 6 needs no code: both technique choices are written in SUBMISSION.md, "Two tasks: trained model or prompting".
+# The exports are written by the outcome 3 and 4 cells above.
