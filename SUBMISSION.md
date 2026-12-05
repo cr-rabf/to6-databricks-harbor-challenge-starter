@@ -54,10 +54,6 @@ Timing comes from column comments.
 The two runs (names and IDs), what each recorded, and how they compare with each other and with
 the accuracy they must beat.
 
-> **TO UPDATE after the evidence run:** replace both `<RUN_ID ...>` placeholders with the run IDs
-> from the evidence run, and confirm every number below against that run's `outputs/runs.csv`.
-> The numbers shown come from development runs. Then delete this note.
-
 Both candidates were trained on the 2,000 closed-result returns of 2020-2022 and judged on the
 1,000 closed-result returns of 2023, using the same seven features (notebook cell "Train, score and
 record two candidates"). Each is its own MLflow run in the challenge experiment; `outputs/runs.csv`
@@ -65,8 +61,8 @@ holds both, read back from MLflow (cell "Export the two runs to outputs/runs.csv
 
 | Run name | Run ID | Model and settings |
 |---|---|---|
-| `logreg_candidate` | `<RUN_ID logreg_candidate>` | Logistic regression, `C = 1.0`, L2 penalty, features scaled by a `StandardScaler` fitted on 2020-2022 |
-| `tree_candidate` | `<RUN_ID tree_candidate>` | Decision tree, `max_depth = 4`, `min_samples_leaf = 20` |
+| `logreg_candidate` | `a151b38c51e54e32960510103637ec68` | Logistic regression, `C = 1.0`, L2 penalty, features scaled by a `StandardScaler` fitted on 2020-2022 |
+| `tree_candidate` | `8d89fe5b4598418cbb859816cff7a2ea` | Decision tree, `max_depth = 4`, `min_samples_leaf = 20` |
 
 **What each run recorded.**
 
@@ -109,9 +105,6 @@ list: how many returns, and where it is. Give the capacity threshold for each ye
 batch. If you select fewer than capacity, report your stricter cutoff and use numbers from the 2023 results
 to explain why a shorter list serves the group (for example, compare the errors at both cutoffs).
 
-> **TO UPDATE after the evidence run:** replace `<RUN_ID logreg_candidate>` with the evidence run's
-> ID, and confirm every number below against that run's exports. Then delete this note.
-
 **Which error costs more.** False positives cost more because of the 6 hours spent per return by
 examiners with no revenue collected, so the candidate with the fewest at capacity (logistic
 regression) was chosen. Logistic regression had 13 FP vs 17 from the tree. Stricter cutoffs would
@@ -127,7 +120,7 @@ candidate and the 2023 holdout export"):
 | `tree_candidate` | 23 | 17 | 72 | 888 | 57.50% | 24.21% |
 
 **How the sentence set the candidate and threshold.** Weighting false positives more points to the
-candidate with the fewest at the group's capacity: `logreg_candidate`, run `<RUN_ID logreg_candidate>`.
+candidate with the fewest at the group's capacity: `logreg_candidate`, run `a151b38c51e54e32960510103637ec68`.
 A stricter cutoff was considered and rejected on the 2023 results (cell "Stricter cutoffs on 2023:
 how the errors change"). The logistic regression's precision stays between 66.67% and 70.00% from
 20 to 40 flags, so a shorter list saves few no-change examinations for each change it gives up:
@@ -180,9 +173,28 @@ The top 2024 return, explained in two sentences an
 examiner can read. Give its return ID as it appears in the new list. Refer to the model's
 calculated contributions for that return and describe the main features and directions.
 
+The first return, `HN-2024-0008`, is on the list mainly due to its deduction to AGI ratio, which
+pushed it up by 4.15 log-odds, and its wages being about 35% of the previous year's (+1.98); empty
+withholding (+0.91) and a total tax of 0 (+0.75) also pushed it up, while its low AGI pushed it down
+(−0.80). These pushes show what moved the model's score, not findings about the filer, and an
+examiner will decide whether to open a case or not.
+
+(Contributions from the given `pushes` cell, in log-odds, in notebook cell "Why the top 2024 return
+is on the list"; the return ID is row 1 of `outputs/new_returns_list.csv`.)
+
 ## Groups A and B
 
 For each group, report selected / eligible closed-result returns in the 2023 holdout, its rate, and the gap in percentage points. Explain what the comparison tells the examiner and what remains unknown.
+
+Of the closed-result 2023 returns, the list took 29 of group A's 663 returns (4.37%) compared to
+group B's 11 of 337 (3.26%). This is a gap of 1.11 percentage points. Group A also had a higher
+share of actual changes (9.80% against 8.90%), but the error rates differ more than selection rates:
+group B has 8 of the list's 13 no-change examinations. The comparison alone cannot tell Harbor what
+caused this difference; `synthetic_group` is not a feature, but it may be linked to features the
+model uses, and the counts are small (11 selections in group B).
+
+(Chosen candidate's final 2023 flags from `outputs/holdout_predictions.csv`, in notebook cell
+"Groups A and B on the 2023 returns".)
 
 ## Two tasks: trained model or prompting
 
@@ -191,7 +203,21 @@ and to run) and the harm of a wrong answer, and who checks the output.
 
 ### The cover-sheet summary
 
+Choice: prompting an LLM. Because Harbor keeps no past summaries marked good or bad, no labelled
+examples are available to train a model. Prompting would need only a written prompt and a few test
+cases. It would cost less to build, with a small cost per summary written. An incorrect summary
+could lead to a case being misstated or read as a finding about the taxpayer. Each examiner should
+check the summary of every case they own. No PII will be passed in the prompt - any identifying
+details will be removed first.
+
 ### Letters about paying over time, sent to one of three teams
+
+Choice: trained model. Because the mail room keeps 6,000 past letters, each marked with the team
+that answered it, this is enough to train a three-team classifier and to measure it on letters it
+has not seen before. Building it would be more expensive than a prompt, but with a rate of 40
+letters per week, the cost per letter run is very low. A letter sent to the wrong team waits until
+that team sends it on. The mail room can spot-check the routing.
+No PII will be used in the model - any identifying details will be removed first.
 
 ## Files and limits
 
@@ -199,6 +225,21 @@ The files under `outputs/` that belong to this report (not practice files). What
 you could not check. Give the full notebook source commit SHA and chosen MLflow run ID.
 List both pinned input versions, effective Python and model-library versions, seeds and tie rule,
 and the Databricks steps/settings to regenerate the three CSVs from scratch.
+
+### Files under `outputs/`
+
+| File | Belongs to this report | Written by notebook cell |
+|---|---|---|
+| `runs.csv` | Yes: both candidate runs, their parameters and metrics | "Export the two runs to outputs/runs.csv" |
+| `holdout_predictions.csv` | Yes: every eligible 2023 return, once per candidate | "Chosen candidate and the 2023 holdout export" |
+| `new_returns_list.csv` | Yes: all 500 new returns in list order; the first 20 are selected | "Score 2024 and write the group's list" |
+| `check_table.csv` | Yes, as support: the check table in "Checks from the submitted notebook" | "Checks for the report" |
+| `connection-practice.json` | **No**: practice file from the connection check, not evidence | (connection practice) |
+
+### Source commit and chosen run
+
+* **Notebook source commit (full SHA):** `062c45a5f33b139098fa7cfac61dba7907f1a27a`
+* **Chosen MLflow run:** `logreg_candidate`, run ID `a151b38c51e54e32960510103637ec68`, in the challenge experiment
 
 ### Pinned inputs
 
@@ -227,3 +268,34 @@ Effective versions printed by the same cell, on the assigned serverless Python 3
 
 `SEED = 24`, set in the cell "Pinned inputs and run settings" (also passed to `np.random.seed`).
 The same value is used for every random step in the notebook.
+
+### Tie rule
+
+Returns are ordered by score (high first), then `total_tax_amt` (high first, to focus on
+higher-valued returns), then `return_id` (ascending). The list takes the first 4 for every full 100
+scored, so it never holds more than the capacity (notebook cell "Train, score and record two
+candidates", `TIE_RULE`).
+
+### Regenerate the three CSVs
+
+1. Open the Git folder for this fork in Databricks at the source commit above, and attach the
+   assigned serverless Python 3.12 environment.
+2. Run every cell top to bottom, including the `%pip install shap==0.49.1` and restart cells. Both
+   tables are read at versions 34 and 13, and `SEED = 24`.
+3. The notebook logs two new MLflow runs, `logreg_candidate` and `tree_candidate`, and writes the
+   three CSVs (and `check_table.csv`) to `outputs/`. A replay creates new run IDs; match runs by
+   name. With the same inputs, versions and seed, the counts and scores should match this report.
+
+### What could not be checked
+
+* `posted_adjustment_amt` records amounts posted to an account, not amounts collected, so "no
+  revenue collected" for no-change examinations rests on nothing having been posted.
+* The 2024 cases have not closed, so the list's real precision and recall on 2024 are unknown.
+* The cause of the difference between groups A and B cannot be determined from these data.
+* The fixed model settings were not compared with tuned ones, so it is not known whether other
+  settings would do better.
+* The pushes are measured against a 100-row sample of the 2020-2022 returns (the given cell's
+  normal behaviour).
+* The build and run costs in "Two tasks" are reasoned from the brief, not measured.
+* All returns and amounts are synthetic, made up by the course, so these results say nothing about
+  real returns.
